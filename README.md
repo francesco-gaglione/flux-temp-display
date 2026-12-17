@@ -7,9 +7,10 @@ A small Linux service that displays CPU and GPU temperatures on the built-in USB
 ## Features
 
 - Displays CPU and GPU temperatures in °C.
+- Blinks a temperature above a configurable threshold (default 70 °C).
 - Supports thermal-zone and hwmon sensor sources exposed under `/sys`.
 - Prefers CPU package and GPU edge/core sensors when available; hotspot sensors are fallback-only.
-- On systems with multiple AMD GPUs, prefers the GPU with the largest reported VRAM.
+- On systems with multiple GPUs, shows the GPU with the largest reported VRAM by default, or the hottest GPU with `FLUX_GPU_SELECT=hottest` (useful with several discrete GPUs, e.g. for AI workloads).
 - Runs in the foreground or as a per-user systemd service.
 
 ## Requirements
@@ -90,6 +91,34 @@ journalctl --user -u flux-temp-display -f
 systemctl --user stop flux-temp-display
 ```
 
+## Configuration
+
+The service is configured with environment variables; all of them are optional.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FLUX_GPU_SELECT` | `vram` | GPU shown when several are present: `vram` or `hottest`. |
+| `FLUX_ALERT_TEMP` | `70` | Blink threshold in °C for both CPU and GPU. |
+| `FLUX_CPU_ALERT_TEMP` | `FLUX_ALERT_TEMP` | CPU blink threshold in °C. |
+| `FLUX_GPU_ALERT_TEMP` | `FLUX_ALERT_TEMP` | GPU blink threshold in °C. |
+
+An invalid value stops the service at startup with an error in the journal. For the systemd service, run `systemctl --user edit flux-temp-display` and add the variables, for example:
+
+```ini
+[Service]
+Environment=FLUX_GPU_SELECT=hottest
+Environment=FLUX_ALERT_TEMP=80
+```
+
+Then restart it with `systemctl --user restart flux-temp-display`.
+
+## Multiple GPUs
+
+For each GPU the service reads its edge/core sensor (hotspot/junction only as a fallback), then chooses which GPU to display with `FLUX_GPU_SELECT`:
+
+- `vram` (default): the GPU with the largest VRAM, usually the discrete GPU on hybrid systems.
+- `hottest`: the highest temperature among all detected GPUs, re-evaluated every second. Useful with several discrete GPUs, for example for AI workloads. On hybrid systems this includes the integrated GPU.
+
 ## Temperature alert (blinking)
 
 A temperature blinks on the display (about once per second) while it is above a configurable threshold. The default threshold is 70 °C for both CPU and GPU; override it in °C via environment variables:
@@ -101,12 +130,7 @@ A temperature blinks on the display (about once per second) while it is above a 
 FLUX_CPU_ALERT_TEMP=85 FLUX_GPU_ALERT_TEMP=80 ./target/release/flux_temp_display
 ```
 
-For the systemd service, run `systemctl --user edit flux-temp-display` and add:
-
-```ini
-[Service]
-Environment=FLUX_ALERT_TEMP=85
-```
+See [Configuration](#configuration) to set them for the systemd service.
 
 ## Troubleshooting
 

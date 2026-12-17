@@ -9,6 +9,8 @@ Type=simple
 # FLUX_CPU_ALERT_TEMP / FLUX_GPU_ALERT_TEMP override it per sensor.
 # Default: 70 for both.
 #Environment=FLUX_ALERT_TEMP=70
+# GPU shown with multiple GPUs: vram (default) or hottest.
+#Environment=FLUX_GPU_SELECT=vram
 ExecStart=%h/.local/bin/flux_temp_display
 Restart=on-failure
 RestartSec=3

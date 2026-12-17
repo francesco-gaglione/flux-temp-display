@@ -8,9 +8,42 @@ use std::{fs, path::Path};
 type HwmonSensor = (String, String);
 type HwmonDevice = (String, String, Vec<HwmonSensor>);
 
-pub struct TemperaturePortImpl {}
+/// How to choose the displayed GPU when several are present.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GpuSelection {
+    /// The GPU with the largest VRAM (usually the discrete one).
+    #[default]
+    LargestVram,
+    /// The GPU with the highest temperature.
+    Hottest,
+}
+
+#[derive(Default)]
+pub struct TemperaturePortImpl {
+    pub gpu_selection: GpuSelection,
+}
 
 impl TemperaturePortImpl {
+    /// Prefers the GPU edge/core reading; hotspot/junction sensors are
+    /// fallback-only because they run hotter. Ties break on sensor number.
+    fn gpu_sensor_rank(label: &str, path: &str) -> (u8, u8) {
+        let priority = if label.contains("edge") || label.contains("gpu core") {
+            0
+        } else if label.contains("hotspot") || label.contains("junction") {
+            2
+        } else {
+            1
+        };
+        let number = Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("temp"))
+            .and_then(|name| name.strip_suffix("_input"))
+            .and_then(|number| number.parse::<u8>().ok())
+            .unwrap_or(u8::MAX);
+        (priority, number)
+    }
+
     fn read_temperature(path: &Path) -> Result<Temperature, TemperaturePortError> {
         let value = fs::read_to_string(path).map_err(|error| {
             TemperaturePortError::GenericError(format!(
@@ -146,50 +179,49 @@ impl TemperaturePort for TemperaturePortImpl {
     }
 
     async fn read_gpu_temp(&self) -> Result<Temperature, TemperaturePortError> {
-        let devices = Self::hwmon_sensors();
-        let mut gpu_sensors = Vec::new();
-        for (device_path, name, sensors) in devices {
+        let mut gpus = Vec::new();
+        for (device_path, name, sensors) in Self::hwmon_sensors() {
             if !name.contains("gpu") && !name.contains("nvidia") && !name.contains("amdgpu") {
                 continue;
             }
-            // On hybrid AMD systems each GPU has its own amdgpu hwmon device.
-            // Prefer the one with the largest VRAM, which is usually the
-            // discrete GPU rather than the integrated GPU.
             let vram_bytes =
                 fs::read_to_string(Path::new(&device_path).join("device/mem_info_vram_total"))
                     .ok()
                     .and_then(|value| value.trim().parse::<u64>().ok())
                     .unwrap_or(0);
-            for (label, path) in sensors {
-                // Prefer the GPU edge/core reading; hotspot/junction sensors
-                // are deliberately fallback-only because they run hotter.
-                let priority = if label.contains("edge") || label.contains("gpu core") {
-                    0
-                } else if label.contains("hotspot") || label.contains("junction") {
-                    2
+            let mut ranked: Vec<_> = sensors
+                .into_iter()
+                .map(|(label, path)| (Self::gpu_sensor_rank(&label, &path), path))
+                .collect();
+            ranked.sort();
+            // Each GPU reports its preferred readable sensor.
+            let temperature = ranked
+                .iter()
+                .find_map(|(_, path)| Self::read_temperature(Path::new(path)).ok());
+            if let Some(temperature) = temperature {
+                gpus.push((vram_bytes, temperature));
+            }
+        }
+
+        let selected = match self.gpu_selection {
+            // On hybrid AMD systems each GPU has its own amdgpu hwmon device.
+            // The largest VRAM is usually the discrete GPU rather than the iGPU.
+            GpuSelection::LargestVram => gpus
+                .into_iter()
+                .reduce(|best, gpu| if gpu.0 > best.0 { gpu } else { best }),
+            GpuSelection::Hottest => gpus.into_iter().reduce(|best, gpu| {
+                if gpu.1.temperature() > best.1.temperature() {
+                    gpu
                 } else {
-                    1
-                };
-                let number = Path::new(&path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| name.strip_prefix("temp"))
-                    .and_then(|name| name.strip_suffix("_input"))
-                    .and_then(|number| number.parse::<u8>().ok())
-                    .unwrap_or(u8::MAX);
-                gpu_sensors.push((priority, std::cmp::Reverse(vram_bytes), number, path));
-            }
-        }
+                    best
+                }
+            }),
+        };
 
-        gpu_sensors.sort_by_key(|(priority, vram, number, _)| (*priority, *vram, *number));
-        for (_, _, _, path) in gpu_sensors {
-            if let Ok(temperature) = Self::read_temperature(Path::new(&path)) {
-                return Ok(temperature);
-            }
-        }
-
-        Err(TemperaturePortError::GenericError(
-            "No readable GPU temperature sensor found in /sys/class/hwmon".to_string(),
-        ))
+        selected.map(|(_, temperature)| temperature).ok_or_else(|| {
+            TemperaturePortError::GenericError(
+                "No readable GPU temperature sensor found in /sys/class/hwmon".to_string(),
+            )
+        })
     }
 }

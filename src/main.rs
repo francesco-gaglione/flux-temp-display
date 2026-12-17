@@ -13,7 +13,8 @@ use domain::{
     ports::{display_port::DisplayPort, temperatures_port::TemperaturePort},
 };
 use infrastructure::ports::{
-    display_port_impl::DisplayPortImpl, temperatures_port_impl::TemperaturePortImpl,
+    display_port_impl::DisplayPortImpl,
+    temperatures_port_impl::{GpuSelection, TemperaturePortImpl},
 };
 
 #[tokio::main]
@@ -25,7 +26,9 @@ async fn main() {
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let temperature_port: Arc<dyn TemperaturePort> = Arc::new(TemperaturePortImpl {});
+    let temperature_port: Arc<dyn TemperaturePort> = Arc::new(TemperaturePortImpl {
+        gpu_selection: gpu_selection()?,
+    });
     let display_port: Arc<dyn DisplayPort> = Arc::new(DisplayPortImpl::new()?);
     let read_temperatures = ReadTemperaturesUseCase::new(temperature_port);
     let update_display = UpdateDisplayUseCase::new(display_port.clone(), alert_thresholds()?);
@@ -69,6 +72,22 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .display_temperatures(Some(&zero), Some(&zero))
         .await?;
     Ok(())
+}
+
+/// Reads FLUX_GPU_SELECT: `vram` (default, largest VRAM) or `hottest`.
+fn gpu_selection() -> Result<GpuSelection, Box<dyn Error>> {
+    match std::env::var("FLUX_GPU_SELECT")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase()
+        .as_str()
+    {
+        "" | "vram" => Ok(GpuSelection::LargestVram),
+        "hottest" => Ok(GpuSelection::Hottest),
+        other => {
+            Err(format!("FLUX_GPU_SELECT must be \"vram\" or \"hottest\", got {other:?}").into())
+        }
+    }
 }
 
 /// Default alert threshold (°C) for both CPU and GPU.
