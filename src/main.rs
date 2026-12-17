@@ -6,7 +6,7 @@ use std::{error::Error, sync::Arc, time::Duration};
 
 use application::use_cases::{
     read_temperatures_usecase::{ReadTemperaturesUseCase, TemperaturesDto},
-    update_display_usecase::UpdateDisplayUseCase,
+    update_display_usecase::{AlertThresholds, UpdateDisplayUseCase},
 };
 use domain::{
     entities::temperature::Temperature,
@@ -28,7 +28,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let temperature_port: Arc<dyn TemperaturePort> = Arc::new(TemperaturePortImpl {});
     let display_port: Arc<dyn DisplayPort> = Arc::new(DisplayPortImpl::new()?);
     let read_temperatures = ReadTemperaturesUseCase::new(temperature_port);
-    let update_display = UpdateDisplayUseCase::new(display_port.clone());
+    let update_display = UpdateDisplayUseCase::new(display_port.clone(), alert_thresholds()?);
 
     let mut readings = read_temperatures.execute().await;
     log_sensor_issues(&readings);
@@ -54,6 +54,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 }
             },
             _ = display_interval.tick() => {
+                update_display.toggle_blink();
                 if let Err(error) = update_display.execute(&readings).await {
                     eprintln!("Unable to update display: {error}");
                 }
@@ -68,6 +69,27 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .display_temperatures(Some(&zero), Some(&zero))
         .await?;
     Ok(())
+}
+
+/// Default alert threshold (°C) for both CPU and GPU.
+const DEFAULT_ALERT_TEMP: u16 = 70;
+
+/// Reads alert thresholds (°C) from FLUX_ALERT_TEMP (both sensors),
+/// FLUX_CPU_ALERT_TEMP and FLUX_GPU_ALERT_TEMP (per-sensor overrides).
+fn alert_thresholds() -> Result<AlertThresholds, Box<dyn Error>> {
+    fn var(name: &str) -> Result<Option<u16>, Box<dyn Error>> {
+        match std::env::var(name) {
+            Ok(value) if !value.trim().is_empty() => value.trim().parse().map(Some).map_err(|_| {
+                format!("{name} must be an integer temperature in °C, got {value:?}").into()
+            }),
+            _ => Ok(None),
+        }
+    }
+    let common = var("FLUX_ALERT_TEMP")?.unwrap_or(DEFAULT_ALERT_TEMP);
+    Ok(AlertThresholds {
+        cpu: var("FLUX_CPU_ALERT_TEMP")?.unwrap_or(common).into(),
+        gpu: var("FLUX_GPU_ALERT_TEMP")?.unwrap_or(common).into(),
+    })
 }
 
 fn log_sensor_issues(readings: &TemperaturesDto) {

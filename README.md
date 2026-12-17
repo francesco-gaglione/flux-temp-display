@@ -90,6 +90,24 @@ journalctl --user -u flux-temp-display -f
 systemctl --user stop flux-temp-display
 ```
 
+## Temperature alert (blinking)
+
+A temperature blinks on the display (about once per second) while it is above a configurable threshold. The default threshold is 70 °C for both CPU and GPU; override it in °C via environment variables:
+
+- `FLUX_ALERT_TEMP`: threshold for both CPU and GPU.
+- `FLUX_CPU_ALERT_TEMP`, `FLUX_GPU_ALERT_TEMP`: per-sensor overrides.
+
+```bash
+FLUX_CPU_ALERT_TEMP=85 FLUX_GPU_ALERT_TEMP=80 ./target/release/flux_temp_display
+```
+
+For the systemd service, run `systemctl --user edit flux-temp-display` and add:
+
+```ini
+[Service]
+Environment=FLUX_ALERT_TEMP=85
+```
+
 ## Troubleshooting
 
 - **Display not found or permission denied:** verify `lsusb -d 2022:0522`, install the udev rule, refresh group membership, and reconnect the display.
